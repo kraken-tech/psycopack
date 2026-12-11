@@ -8,6 +8,8 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 
 ## [Unreleased]
 
+- Add `exclusion_constraints` argument to `Psycopack` for adding new exclusion constraints to the repacked table.
+
 ## [0.0.1] - YYYY-MM-DD
 
 TBD.

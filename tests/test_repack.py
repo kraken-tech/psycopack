@@ -1213,6 +1213,151 @@ def test_revert_swap_before_swap_called(connection: _psycopg.Connection) -> None
             repack.revert_swap()
 
 
+@pytest.mark.parametrize(
+    "sync_strategy",
+    [SyncStrategy.DIRECT_TRIGGER, SyncStrategy.CHANGE_LOG],
+)
+def test_repack_with_new_exclusion_constraints(
+    connection: _psycopg.Connection,
+    sync_strategy: SyncStrategy,
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection,
+            cur=cur,
+            table_name="to_repack",
+            rows=100,
+        )
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=1,
+            conn=connection,
+            cur=cur,
+            sync_strategy=sync_strategy,
+            change_log_batch_size=10,
+            exclusion_constraints={
+                "new_excl_1": "EXCLUDE USING btree (var_with_unique_idx WITH =)",
+                "new_excl_2": "EXCLUDE USING btree (var_with_unique_const WITH =)",
+            },
+        )
+        repack.pre_validate()
+        repack.setup_repacking()
+        repack.backfill()
+        assert (
+            repack.introspector.get_constraints(table=repack.copy_table, types=["x"])
+            == []
+        )
+        repack.sync_schemas()
+        names = [
+            c.name
+            for c in repack.introspector.get_constraints(
+                table=repack.copy_table, types=["x"]
+            )
+        ]
+        assert names == ["new_excl_1", "new_excl_2"]
+
+        # Running the step again is a no-op for constraints already created.
+        repack._create_exclusion_constraints()
+
+        repack.post_sync_update()
+        repack.swap()
+        repack.clean_up()
+
+        names = [
+            c.name
+            for c in repack.introspector.get_constraints(table="to_repack", types=["x"])
+        ]
+        assert names == ["new_excl_1", "new_excl_2"]
+
+
+@pytest.mark.parametrize(
+    "sync_strategy",
+    [SyncStrategy.DIRECT_TRIGGER, SyncStrategy.CHANGE_LOG],
+)
+def test_repack_with_new_exclusion_constraint_violated_by_data(
+    connection: _psycopg.Connection,
+    sync_strategy: SyncStrategy,
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection,
+            cur=cur,
+            table_name="to_repack",
+            rows=100,
+        )
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=10,
+            conn=connection,
+            cur=cur,
+            sync_strategy=sync_strategy,
+            change_log_batch_size=10,
+            # Values are in 1..10 so rows conflict.
+            exclusion_constraints={
+                "bad_excl": "EXCLUDE USING btree (int_with_check WITH =)",
+            },
+        )
+        repack.pre_validate()
+        repack.setup_repacking()
+        repack.backfill()
+        with pytest.raises(_psycopg.errors.ExclusionViolation):
+            repack.sync_schemas()
+
+
+@pytest.mark.parametrize(
+    "sync_strategy",
+    [SyncStrategy.DIRECT_TRIGGER, SyncStrategy.CHANGE_LOG],
+)
+def test_repack_with_new_gist_range_exclusion_constraint(
+    connection: _psycopg.Connection,
+    sync_strategy: SyncStrategy,
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection,
+            cur=cur,
+            table_name="to_repack",
+            rows=100,
+        )
+        # Non-overlapping ranges, one day per row.
+        cur.execute("ALTER TABLE to_repack ADD COLUMN period tsrange;")
+        cur.execute(
+            """
+            UPDATE to_repack
+            SET period = tsrange(
+                TIMESTAMP '2025-01-01' + id * INTERVAL '1 day',
+                TIMESTAMP '2025-01-01' + (id + 1) * INTERVAL '1 day'
+            );
+            """
+        )
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=10,
+            conn=connection,
+            cur=cur,
+            sync_strategy=sync_strategy,
+            change_log_batch_size=10,
+            exclusion_constraints={
+                "no_overlapping_periods": "EXCLUDE USING gist (period WITH &&)"
+            },
+        )
+        repack.full()
+
+        constraints = repack.introspector.get_constraints(
+            table="to_repack", types=["x"]
+        )
+        assert [c.name for c in constraints] == ["no_overlapping_periods"]
+        assert "USING gist (period WITH &&)" in constraints[0].definition
+        # The constraint is enforced on the swapped table.
+        with pytest.raises(_psycopg.errors.ExclusionViolation):
+            cur.execute(
+                """
+                INSERT INTO to_repack (period)
+                VALUES (tsrange('2025-01-02', '2025-01-04'));
+                """
+            )
+
+
 def test_repack_with_exclusion_constraint(connection: _psycopg.Connection) -> None:
     with _cur.get_cursor(connection, logged=True) as cur:
         factories.create_table_for_repacking(
