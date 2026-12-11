@@ -150,6 +150,27 @@ with get_db_connection("postgresql://user:password@host:port/db") as conn:
         )
 ```
 
+### Example: Adding an exclusion constraint
+
+```py
+from psycopack import psycopack, get_db_connection
+
+with get_db_connection("postgresql://user:password@host:port/db") as conn:
+    with conn.cursor() as cur:
+        psycopack = Psycopack(
+            batch_size=50_000,
+            conn=conn,
+            cur=cur,
+            schema="public",
+            table="to_psycopack",
+            exclusion_constraints={
+                "new_exclusion_constraint": "EXCLUDE USING gist (agreement_id WITH =, period WITH &&)"
+            },
+        )
+        psycopack.full()
+```
+
+
 ## Known Limitations
 
 The following types of tables aren't currently supported:

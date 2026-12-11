@@ -155,6 +155,7 @@ class Psycopack:
         sync_strategy: _sync_strategy.SyncStrategy = _sync_strategy.SyncStrategy.DIRECT_TRIGGER,
         change_log_batch_size: int | None = None,
         partition_config: _partition.PartitionConfig | None = None,
+        exclusion_constraints: dict[str, str] | None = None,
     ) -> None:
         self.conn = conn
         self.cur = cur
@@ -195,6 +196,9 @@ class Psycopack:
         self.allow_empty = allow_empty
         self.sync_strategy = sync_strategy
         self.partition_config = partition_config
+        # Maps new constraint names to their definitions, e.g.
+        # {"name": "EXCLUDE USING gist (col WITH =)"}.
+        self.exclusion_constraints = exclusion_constraints or {}
 
         # Names for psycopack objects are stored in the Registry
         self.registry = _registry.Registry(
@@ -431,6 +435,7 @@ class Psycopack:
             with self.command.lock_timeout(self.lock_timeout):
                 self._create_unique_constraints()
                 self._create_check_and_fk_constraints()
+                self._create_exclusion_constraints()
                 self._create_referring_fks()
                 self.command.analyze(table=self.table)
 
@@ -595,6 +600,11 @@ class Psycopack:
                 indexes[sql].append({"idx_from": idx.name})
 
             for idx in self.introspector.get_index_def(table=self.table):
+                if idx.name in self.exclusion_constraints:
+                    # Backing index of a new exclusion constraint. It has no
+                    # counterpart in the old table and keeps its name, even if
+                    # its definition resembles another index's.
+                    continue
                 sql = idx.definition
                 sql_arr = sql.split(" ON")
                 sql = sql_arr[1]
@@ -1062,6 +1072,30 @@ class Psycopack:
                 self.command.validate_constraint(
                     table=self.copy_table, constraint=cons.name
                 )
+
+    def _create_exclusion_constraints(self) -> None:
+        # New exclusion constraints are deliberately NOT created together with
+        # the replicated ones in _create_copy_table. The copy function and
+        # triggers use ON CONFLICT DO NOTHING, which also swallows exclusion
+        # violations, so rows violating a new constraint would be silently
+        # dropped from the copy table. Creating it after the backfill makes
+        # the violation fail loudly instead.
+        copy_constraints = self.introspector.get_constraints(
+            table=self.copy_table, types=["x"]
+        )
+        existing_names = {c.name for c in copy_constraints}
+        for name, definition in self.exclusion_constraints.items():
+            if name in existing_names:
+                # This constraint has already been created by a previous run.
+                continue
+            # Exclusion constraints can't be created as NOT VALID, so they are
+            # added directly, which builds the backing index in the process.
+            self.command.create_not_valid_constraint_from_def(
+                table=self.copy_table,
+                constraint=name,
+                definition=definition,
+                is_validated=False,
+            )
 
     def _create_referring_fks(self) -> None:
         # Skip referring FKs for partitioned tables since the PK now includes
