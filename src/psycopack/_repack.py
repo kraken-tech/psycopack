@@ -56,6 +56,14 @@ class InvalidPrimaryKeyTypeForConversion(BasePsycopackError):
     pass
 
 
+class ColumnDoesNotExist(BasePsycopackError):
+    pass
+
+
+class InvalidColumnTypeForConversion(BasePsycopackError):
+    pass
+
+
 class InvalidStageForReset(BasePsycopackError):
     pass
 
@@ -147,6 +155,7 @@ class Psycopack:
         conn: psycopg.Connection,
         cur: _cur.Cursor,
         convert_pk_to_bigint: bool = False,
+        columns_to_convert_to_bigint: typing.Sequence[str] = (),
         post_backfill_batch_callback: PostBackfillBatchCallback | None = None,
         lock_timeout: datetime.timedelta = datetime.timedelta(seconds=10),
         schema: str = "public",
@@ -192,6 +201,9 @@ class Psycopack:
         self.post_backfill_batch_callback = post_backfill_batch_callback
         self.lock_timeout = lock_timeout
         self.convert_pk_to_bigint = convert_pk_to_bigint
+        self.columns_to_convert_to_bigint = list(
+            dict.fromkeys(columns_to_convert_to_bigint)
+        )
         self.allow_empty = allow_empty
         self.sync_strategy = sync_strategy
         self.partition_config = partition_config
@@ -239,6 +251,24 @@ class Psycopack:
             command=self.command,
             schema=schema,
         )
+
+    @property
+    def _converts_pk(self) -> bool:
+        return (
+            self.convert_pk_to_bigint
+            or self.pk_column in self.columns_to_convert_to_bigint
+        )
+
+    @property
+    def _all_columns_to_convert_to_bigint(self) -> list[str]:
+        """
+        All the columns to convert to bigint, including the primary key when
+        the (to be deprecated) convert_pk_to_bigint option is set.
+        """
+        columns = list(self.columns_to_convert_to_bigint)
+        if self.convert_pk_to_bigint and self.pk_column not in columns:
+            columns.insert(0, self.pk_column)
+        return columns
 
     def full(self) -> None:
         """
@@ -341,11 +371,30 @@ class Psycopack:
                     "Psycopack does not support table with triggers."
                 )
 
+            # The (to be deprecated) convert_pk_to_bigint option is strict,
+            # whereas columns listed in columns_to_convert_to_bigint that are already
+            # bigint are skipped.
             if self.convert_pk_to_bigint and "big" in pk_data_type:
                 raise InvalidPrimaryKeyTypeForConversion(
                     f"Psycopack can't convert the table's primary key type "
                     f"from {pk_data_type} to a larger type."
                 )
+
+            for column in self.columns_to_convert_to_bigint:
+                column_data_type = self.introspector.get_column_data_type(
+                    table=self.table, column=column
+                )
+                if column_data_type is None:
+                    raise ColumnDoesNotExist(
+                        f"Can't convert column '{column}' to bigint, as it "
+                        f"does not exist in the table {self.table}."
+                    )
+                if column_data_type not in ("integer", "smallint", "bigint"):
+                    raise InvalidColumnTypeForConversion(
+                        f"Psycopack can't convert column '{column}' from "
+                        f"{column_data_type} to bigint. Only integer, smallint "
+                        f"and bigint (no-op) columns can be converted."
+                    )
 
             invalid_indexes: list[str] = [
                 i.name
@@ -652,7 +701,15 @@ class Psycopack:
                 )
                 self.command.drop_function_if_exists(function=self.repacked_function)
 
-                if self.convert_pk_to_bigint and self.introspector.get_pk_sequence_name(
+                old_pk_info = self.introspector.get_primary_key_info(
+                    table=self.repacked_name
+                )
+                pk_was_converted = (
+                    self._converts_pk
+                    and old_pk_info is not None
+                    and "big" not in old_pk_info.data_types[0]
+                )
+                if pk_was_converted and self.introspector.get_pk_sequence_name(
                     table=self.table
                 ):
                     self.command.update_pk_sequence_value(table=self.table)
@@ -771,11 +828,16 @@ class Psycopack:
         # triggers to perform index lookups when writing to the table.
         self.command.add_pk(table=self.copy_table, pk_column=self.pk_column)
 
-        if self.convert_pk_to_bigint:
-            self.command.convert_pk_to_bigint(
+        for column in self._all_columns_to_convert_to_bigint:
+            if (
+                self.introspector.get_column_data_type(table=self.table, column=column)
+                == "bigint"
+            ):
+                # Already bigint, nothing to convert.
+                continue
+            self.command.convert_column_to_bigint(
                 table=self.copy_table,
-                seq=self.id_seq,
-                pk_column=self.pk_column,
+                column=column,
             )
 
         pk_info = self.introspector.get_primary_key_info(table=self.table)
