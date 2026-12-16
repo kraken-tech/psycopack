@@ -129,6 +129,41 @@ class Introspector:
         )
         return [r[0] for r in self.cur.fetchall()]
 
+    def get_column_data_type(self, *, table: str, column: str) -> str | None:
+        """
+        Returns the data type of the column, or None if it does not exist.
+        """
+        self.cur.execute(
+            psycopg.sql.SQL(
+                dedent("""
+                SELECT
+                  format_type(pg_attribute.atttypid, pg_attribute.atttypmod)
+                FROM
+                  pg_catalog.pg_attribute
+                INNER JOIN
+                  pg_catalog.pg_class
+                  ON (pg_class.oid = pg_attribute.attrelid)
+                INNER JOIN
+                  pg_catalog.pg_namespace
+                  ON (pg_class.relnamespace = pg_namespace.oid)
+                WHERE
+                  pg_class.relname = {table}
+                  AND pg_namespace.nspname = {schema}
+                  AND pg_attribute.attname = {column}
+                  AND pg_attribute.attnum > 0
+                  AND NOT pg_attribute.attisdropped;
+                """)
+            )
+            .format(
+                table=psycopg.sql.Literal(table),
+                schema=psycopg.sql.Literal(self.schema),
+                column=psycopg.sql.Literal(column),
+            )
+            .as_string(self.conn)
+        )
+        result = self.cur.fetchone()
+        return result[0] if result else None
+
     def get_min_and_max_pk(
         self, *, table: str, pk_column: str, positive: bool
     ) -> tuple[int, int] | None:
