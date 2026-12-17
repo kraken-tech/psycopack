@@ -7,10 +7,12 @@ import pytest
 
 from psycopack import (
     BackfillBatch,
+    ColumnDoesNotExist,
     CompositePrimaryKey,
     DeferrableUniqueConstraint,
     FailureDueToLockTimeout,
     InheritedTable,
+    InvalidColumnTypeForConversion,
     InvalidIndexes,
     InvalidPrimaryKeyTypeForConversion,
     InvalidStageForReset,
@@ -3704,3 +3706,262 @@ def test_repack_with_numeric_range_partition_on_non_pk_column(
         count_low_users = cur.fetchone()
         assert count_low_users is not None
         assert count_low_users[0] > 0
+
+
+def _column_type(repack: Psycopack, table: str, column: str) -> str | None:
+    return repack.introspector.get_column_data_type(table=table, column=column)
+
+
+@pytest.mark.parametrize("sync_strategy", list(SyncStrategy))
+@pytest.mark.parametrize("fk_type", ("integer", "smallint"))
+def test_convert_fk_columns_to_bigint(
+    connection: _psycopg.Connection,
+    sync_strategy: SyncStrategy,
+    fk_type: str,
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection,
+            cur=cur,
+            table_name="to_repack",
+            rows=100,
+        )
+        if fk_type == "smallint":
+            cur.execute(
+                "ALTER TABLE to_repack DROP CONSTRAINT to_repack_valid_fk_fkey;"
+            )
+            cur.execute("ALTER TABLE to_repack ALTER COLUMN valid_fk TYPE smallint;")
+            cur.execute(
+                "ALTER TABLE to_repack ADD FOREIGN KEY (valid_fk) "
+                "REFERENCES referred_table(id);"
+            )
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=1,
+            conn=connection,
+            cur=cur,
+            columns_to_convert_to_bigint=["valid_fk", "not_valid_fk"],
+            sync_strategy=sync_strategy,
+            change_log_batch_size=10,
+        )
+        # With the CHANGE_LOG strategy, writes only reach the copy table once
+        # post_sync_update has run.
+        check_table = (
+            repack.copy_table if sync_strategy == SyncStrategy.DIRECT_TRIGGER else None
+        )
+        repack.pre_validate()
+        repack.setup_repacking()
+        assert _column_type(repack, repack.copy_table, "valid_fk") == "bigint"
+        assert _column_type(repack, repack.copy_table, "not_valid_fk") == "bigint"
+        repack.backfill()
+        _do_writes(table="to_repack", cur=cur, check_table=check_table)
+        repack.sync_schemas()
+        _do_writes(table="to_repack", cur=cur, check_table=check_table)
+        repack.post_sync_update()
+        table_before = _collect_table_info(table="to_repack", connection=connection)
+        repack.swap()
+        repack.clean_up()
+        table_after = _collect_table_info(table="to_repack", connection=connection)
+        _assert_repack(
+            table_before=table_before,
+            table_after=table_after,
+            repack=repack,
+            cur=cur,
+        )
+
+        assert _column_type(repack, "to_repack", "valid_fk") == "bigint"
+        assert _column_type(repack, "to_repack", "not_valid_fk") == "bigint"
+        # Other columns, including the PK, are left alone.
+        assert _column_type(repack, "to_repack", "id") == "integer"
+        assert _column_type(repack, "to_repack", "int_with_check") == "integer"
+        # The foreign keys to the other tables are still in place.
+        fk_cols = {
+            c.name
+            for c in repack.introspector.get_constraints(table="to_repack", types=["f"])
+        }
+        assert {"to_repack_valid_fk_fkey", "not_valid_fk"} <= fk_cols
+        # The referring tables' FKs are also untouched.
+        assert len(repack.introspector.get_referring_fks(table="to_repack")) == 2
+
+
+def test_convert_fk_columns_and_pk_to_bigint(
+    connection: _psycopg.Connection,
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection,
+            cur=cur,
+            table_name="to_repack",
+            rows=100,
+            pk_type="serial",
+        )
+        table_before = _collect_table_info(table="to_repack", connection=connection)
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=1,
+            conn=connection,
+            cur=cur,
+            convert_pk_to_bigint=True,
+            columns_to_convert_to_bigint=["valid_fk"],
+        )
+        repack.full()
+        table_after = _collect_table_info(table="to_repack", connection=connection)
+        _assert_repack(
+            table_before=table_before,
+            table_after=table_after,
+            repack=repack,
+            cur=cur,
+        )
+        assert _column_type(repack, "to_repack", "id") == "bigint"
+        assert _column_type(repack, "to_repack", "valid_fk") == "bigint"
+        assert _column_type(repack, "to_repack", "not_valid_fk") == "integer"
+
+
+def test_convert_to_bigint_including_pk_column(
+    connection: _psycopg.Connection,
+) -> None:
+    """
+    Listing the PK in columns_to_convert_to_bigint is equivalent to convert_pk_to_bigint.
+    Also checks that duplicates are harmless.
+    """
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection,
+            cur=cur,
+            table_name="to_repack",
+            rows=100,
+            pk_type="serial",
+            pk_start=-200,
+        )
+        table_before = _collect_table_info(table="to_repack", connection=connection)
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=1,
+            conn=connection,
+            cur=cur,
+            columns_to_convert_to_bigint=["id", "valid_fk", "id"],
+        )
+        repack.full()
+        table_after = _collect_table_info(table="to_repack", connection=connection)
+        _assert_repack(
+            table_before=table_before,
+            table_after=table_after,
+            repack=repack,
+            cur=cur,
+        )
+        assert _column_type(repack, "to_repack", "id") == "bigint"
+        assert _column_type(repack, "to_repack", "valid_fk") == "bigint"
+
+
+def test_convert_to_bigint_is_noop_for_pk_already_bigint(
+    connection: _psycopg.Connection,
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection,
+            cur=cur,
+            table_name="to_repack",
+            rows=100,
+            pk_type="bigserial",
+            # A negative sequence value must be left alone, as the PK was
+            # never converted.
+            pk_start=-200,
+        )
+        table_before = _collect_table_info(table="to_repack", connection=connection)
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=1,
+            conn=connection,
+            cur=cur,
+            columns_to_convert_to_bigint=["id"],
+        )
+        repack.full()
+        table_after = _collect_table_info(table="to_repack", connection=connection)
+        assert table_before.pk_seq_val is not None and table_before.pk_seq_val < 0
+        assert table_after.pk_seq_val == table_before.pk_seq_val
+        assert _column_type(repack, "to_repack", "id") == "bigint"
+
+
+def test_convert_to_bigint_with_nonexistent_column(
+    connection: _psycopg.Connection,
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection, cur=cur, table_name="to_repack"
+        )
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=1,
+            conn=connection,
+            cur=cur,
+            columns_to_convert_to_bigint=["does_not_exist"],
+        )
+        with pytest.raises(ColumnDoesNotExist, match="does_not_exist"):
+            repack.pre_validate()
+
+
+@pytest.mark.parametrize("column", ("var_with_btree", "datetime_field"))
+def test_convert_to_bigint_with_unsupported_column_type(
+    connection: _psycopg.Connection, column: str
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection, cur=cur, table_name="to_repack"
+        )
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=1,
+            conn=connection,
+            cur=cur,
+            columns_to_convert_to_bigint=[column],
+        )
+        with pytest.raises(InvalidColumnTypeForConversion, match=column):
+            repack.pre_validate()
+
+
+def test_convert_to_bigint_is_noop_for_column_already_bigint(
+    connection: _psycopg.Connection,
+) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        factories.create_table_for_repacking(
+            connection=connection, cur=cur, table_name="to_repack"
+        )
+        cur.execute("ALTER TABLE to_repack ALTER COLUMN valid_fk TYPE bigint;")
+        table_before = _collect_table_info(table="to_repack", connection=connection)
+        repack = Psycopack(
+            table="to_repack",
+            batch_size=1,
+            conn=connection,
+            cur=cur,
+            columns_to_convert_to_bigint=["valid_fk", "not_valid_fk"],
+        )
+        repack.full()
+        table_after = _collect_table_info(table="to_repack", connection=connection)
+        _assert_repack(
+            table_before=table_before,
+            table_after=table_after,
+            repack=repack,
+            cur=cur,
+        )
+        assert _column_type(repack, "to_repack", "valid_fk") == "bigint"
+        assert _column_type(repack, "to_repack", "not_valid_fk") == "bigint"
+
+
+def test_get_column_data_type(connection: _psycopg.Connection) -> None:
+    with _cur.get_cursor(connection, logged=True) as cur:
+        cur.execute("CREATE TABLE typed (id serial PRIMARY KEY, n smallint);")
+        cur.execute("ALTER TABLE typed ADD COLUMN dropped text;")
+        cur.execute("ALTER TABLE typed DROP COLUMN dropped;")
+        introspector = _introspect.Introspector(
+            conn=connection, cur=cur, schema="public"
+        )
+        assert (
+            introspector.get_column_data_type(table="typed", column="id") == "integer"
+        )
+        assert (
+            introspector.get_column_data_type(table="typed", column="n") == "smallint"
+        )
+        assert (
+            introspector.get_column_data_type(table="typed", column="dropped") is None
+        )
+        assert introspector.get_column_data_type(table="typed", column="nope") is None

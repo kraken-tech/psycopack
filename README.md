@@ -7,6 +7,8 @@ Psycopack can be used to perform the following operations without downtime:
 - Schema changes that would be dangerous (locking the table for too long) using
   regular SQL DDL statements (e.g. adding exclusion constraints).
 - Converting a primary key from int to bigint.
+- Converting other integer columns (e.g. columns with foreign keys to other
+  tables) from int to bigint.
 - Clustering (or repacking) the table to address table and index bloat (similar
   to `pg_repack`).
 - Partition an existing table (only by date range at the moment).
@@ -106,6 +108,39 @@ with get_db_connection("postgresql://user:password@host:port/db") as conn:
         )
         psycopack.full()
 ```
+
+### Example: Converting foreign key columns to bigint
+
+Use `columns_to_convert_to_bigint` to convert one or more `integer` or `smallint` columns
+(such as columns with foreign key constraints to other tables) to `bigint`.
+The foreign keys are recreated in the new table as usual. Listing the primary
+key column is equivalent to using `convert_pk_to_bigint=True`, which will be
+deprecated in the future.
+
+Columns listed in `columns_to_convert_to_bigint` that are already `bigint` (including the
+primary key) are left as they are: this is a no-op and does not raise an error.
+Columns of any other type (or that don't exist) raise an error. Note that the
+older `convert_pk_to_bigint=True` option remains strict and still raises
+`InvalidPrimaryKeyTypeForConversion` if the primary key is already `bigint`.
+
+```py
+from psycopack import Psycopack, get_db_connection
+
+with get_db_connection("postgresql://user:password@host:port/db") as conn:
+    with conn.cursor() as cur:
+        psycopack = Psycopack(
+            batch_size=50_000,
+            conn=conn,
+            cur=cur,
+            schema="public",
+            table="to_psycopack",
+            columns_to_convert_to_bigint=["author_id", "category_id"],
+        )
+        psycopack.full()
+```
+
+If you also convert the referenced table's primary key, remember to convert
+the referring columns too, in a separate run on the referring table.
 
 ### Example: Repacking (or clustering)
 

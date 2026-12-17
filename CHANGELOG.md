@@ -8,6 +8,11 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- New `columns_to_convert_to_bigint` option to convert one or more integer columns (such
+  as columns with foreign keys to other tables) to bigint.
+
 ## [0.0.1] - YYYY-MM-DD
 
 TBD.

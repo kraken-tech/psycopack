@@ -24,3 +24,5 @@ dist/
 
 bin
 lib
+
+.DS_Store
