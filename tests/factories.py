@@ -14,6 +14,7 @@ def create_table_for_repacking(
     pk_type: str = "SERIAL",
     pk_name: str = "id",
     pk_start: int = 1,
+    fk_type: str = "INTEGER",
     ommit_sequence: bool = False,
     schema: str = "public",
 ) -> None:
@@ -62,8 +63,8 @@ def create_table_for_repacking(
             int_with_long_index_name INTEGER,
             var_with_unique_idx VARCHAR(10),
             var_with_unique_const VARCHAR(10) UNIQUE,
-            valid_fk INTEGER REFERENCES {schema}.referred_table(id),
-            not_valid_fk INTEGER,
+            valid_fk {fk_type} REFERENCES {schema}.referred_table(id),
+            not_valid_fk {fk_type},
             {table_name} INTEGER,
             var_maybe_with_exclusion VARCHAR(255),
             var_with_multiple_idx VARCHAR(10),

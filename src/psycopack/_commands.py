@@ -1006,18 +1006,18 @@ class Command:
             .as_string(self.conn)
         )
 
-    def convert_pk_to_bigint(self, *, table: str, seq: str, pk_column: str) -> None:
+    def convert_column_to_bigint(self, *, table: str, column: str) -> None:
         self.cur.execute(
             psycopg.sql.SQL(
                 dedent("""
                 ALTER TABLE {schema}.{table}
-                ALTER COLUMN {pk_column}
+                ALTER COLUMN {column}
                 SET DATA TYPE BIGINT;
                 """)
             )
             .format(
                 table=psycopg.sql.Identifier(table),
-                pk_column=psycopg.sql.Identifier(pk_column),
+                column=psycopg.sql.Identifier(column),
                 schema=psycopg.sql.Identifier(self.schema),
             )
             .as_string(self.conn)
