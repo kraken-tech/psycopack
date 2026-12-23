@@ -52,3 +52,51 @@ def test_get_current_stage_with_create_if_not_exist_false_raises_exception(
 
         with pytest.raises(NoPsycopackConversionInProgress):
             repack.tracker.get_current_stage(create_if_not_exist=False)
+
+
+@pytest.mark.parametrize(
+    "left,right,result",
+    [
+        (Stage.SWAP, Stage.CLEAN_UP, True),
+        (Stage.SWAP, Stage.SWAP, False),
+        (Stage.SYNC_SCHEMAS, Stage.BACKFILL, False),
+    ],
+)
+def test_lt_stage_operator(left: Stage, right: Stage, result: bool) -> None:
+    assert (left < right) is result
+
+
+@pytest.mark.parametrize(
+    "left,right,result",
+    [
+        (Stage.CLEAN_UP, Stage.BACKFILL, True),
+        (Stage.SWAP, Stage.SWAP, False),
+        (Stage.SYNC_SCHEMAS, Stage.SWAP, False),
+    ],
+)
+def test_gt_stage_operator(left: Stage, right: Stage, result: bool) -> None:
+    assert (left > right) is result
+
+
+@pytest.mark.parametrize(
+    "left,right,result",
+    [
+        (Stage.SWAP, Stage.CLEAN_UP, True),
+        (Stage.SWAP, Stage.SWAP, True),
+        (Stage.SYNC_SCHEMAS, Stage.BACKFILL, False),
+    ],
+)
+def test_le_stage_operator(left: Stage, right: Stage, result: bool) -> None:
+    assert (left <= right) is result
+
+
+@pytest.mark.parametrize(
+    "left,right,result",
+    [
+        (Stage.CLEAN_UP, Stage.BACKFILL, True),
+        (Stage.SWAP, Stage.SWAP, True),
+        (Stage.SYNC_SCHEMAS, Stage.SWAP, False),
+    ],
+)
+def test_ge_stage_operator(left: Stage, right: Stage, result: bool) -> None:
+    assert (left >= right) is result

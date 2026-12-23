@@ -2,7 +2,7 @@ import dataclasses
 import enum
 from contextlib import contextmanager
 from textwrap import dedent
-from typing import Iterator
+from typing import Iterator, Self
 
 from . import _commands, _const, _cur, _introspect, _sync_strategy
 from . import _psycopg as psycopg
@@ -66,6 +66,18 @@ class Stage(enum.Enum):
     POST_SYNC_UPDATE = StageInfo(name="POST_SYNC_UPDATE", step=5)
     SWAP = StageInfo(name="SWAP", step=6)
     CLEAN_UP = StageInfo(name="CLEAN_UP", step=7)
+
+    def __lt__(self, stage: Self) -> bool:
+        return bool(self.value.step < stage.value.step)
+
+    def __gt__(self, stage: Self) -> bool:
+        return bool(self.value.step > stage.value.step)
+
+    def __le__(self, stage: Self) -> bool:
+        return bool(self.value.step <= stage.value.step)
+
+    def __ge__(self, stage: Self) -> bool:
+        return bool(self.value.step >= stage.value.step)
 
 
 class Tracker:
